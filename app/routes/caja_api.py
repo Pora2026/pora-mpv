@@ -136,6 +136,13 @@ def admin_api_add_expense(day):
     return _admin_call(add_expense, day, request.get_json(silent=True))
 
 
+@caja_api_bp.put("/api/v2/admin/days/<day>/no-expenses")
+def admin_api_no_expenses(day):
+    from app.services.admin_day_service import set_no_expenses
+
+    return _admin_call(set_no_expenses, day, request.get_json(silent=True))
+
+
 @caja_api_bp.delete("/api/v2/admin/days/<day>/expenses/<int:expense_id>")
 def admin_api_delete_expense(day, expense_id):
     from app.services.admin_day_service import delete_expense

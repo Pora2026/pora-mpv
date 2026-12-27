@@ -138,6 +138,38 @@ class AdminMobileApiTests(unittest.TestCase):
         with self.app.app_context():
             self.assertEqual(BusinessDay.query.one().opening_cash_balance, 40208)
 
+    def test_no_expenses_flag(self):
+        self._v1()
+        url = "/api/v2/admin/days/2026-12-22"
+        r = self.client.put(url + "/no-expenses", headers=self.h, json={"value": True})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        j = self.client.get(url, headers=self.h).get_json()
+        self.assertTrue(j["no_expenses"])
+        self.assertEqual(j["expenses"], [])
+        self.assertNotIn("Sin gastos", [c["name"] for c in j["categories"]["variable"]])
+        # Dos veces no duplica.
+        self.client.put(url + "/no-expenses", headers=self.h, json={"value": True})
+        with self.app.app_context():
+            from app.models import ExpenseEntry
+            self.assertEqual(ExpenseEntry.query.count(), 1)
+            var_id = ExpenseCategory.query.filter_by(kind="variable", name="Lorsani").one().id
+        # Un gasto real anula la marca.
+        self.client.post(url + "/expenses", headers=self.h,
+                         json={"kind": "variable", "category_id": var_id, "amount": 500})
+        j = self.client.get(url, headers=self.h).get_json()
+        self.assertFalse(j["no_expenses"])
+        self.assertEqual(len(j["expenses"]), 1)
+        # Con gastos no se puede marcar.
+        r = self.client.put(url + "/no-expenses", headers=self.h, json={"value": True})
+        self.assertEqual(r.status_code, 400)
+        # Desmarcar.
+        self.client.delete(f"{url}/expenses/{j['expenses'][0]['id']}", headers=self.h)
+        self.client.put(url + "/no-expenses", headers=self.h, json={"value": True})
+        self.client.put(url + "/no-expenses", headers=self.h, json={"value": False})
+        self.assertFalse(self.client.get(url, headers=self.h).get_json()["no_expenses"])
+        r = self.client.put(url + "/no-expenses", headers=self.h, json={"value": "si"})
+        self.assertEqual(r.status_code, 400)
+
     def test_rejects_bad_values_without_writing(self):
         for body in ({"daily_bna_accredited": -1}, {"real_cash_profit": "mil"}, []):
             r = self.client.put("/api/v2/admin/days/2026-12-22", headers=self.h, json=body)

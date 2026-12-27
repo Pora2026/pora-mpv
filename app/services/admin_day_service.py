@@ -39,6 +39,12 @@ CAJA_FIELDS = {
 }
 
 
+# "Día sin gastos": se guarda como un gasto de $0 en esta categoría. Así no
+# cambia el esquema de la base ni el formato de los respaldos.
+NO_EXPENSES_CATEGORY = "Sin gastos"
+NO_EXPENSES_KIND = "variable"
+
+
 class AdminDayError(ValueError):
     """Dato inválido enviado desde el celular."""
 
@@ -107,6 +113,7 @@ def day_view(day: str) -> dict:
     note = ""
     status = "missing"
     expected = difference = None
+    no_expenses = False
 
     if bday is not None:
         status = bday.status or "draft"
@@ -121,6 +128,9 @@ def day_view(day: str) -> dict:
         expected = _f(getattr(bday, "expected_cash_balance", None))
         difference = _f(getattr(bday, "cash_difference", None))
         for e in sorted(bday.expenses, key=lambda x: (x.kind, x.id)):
+            if _is_marker(e):
+                no_expenses = True
+                continue
             expenses.append({
                 "id": e.id,
                 "kind": e.kind,
@@ -141,6 +151,8 @@ def day_view(day: str) -> dict:
 
     categories = {"variable": [], "fixed": []}
     for c in ExpenseCategory.query.order_by(ExpenseCategory.name.asc()).all():
+        if c.kind == NO_EXPENSES_KIND and c.name == NO_EXPENSES_CATEGORY:
+            continue
         if c.kind in categories:
             categories[c.kind].append({"id": c.id, "name": c.name})
 
@@ -156,6 +168,7 @@ def day_view(day: str) -> dict:
         "expected_cash_balance": expected,
         "cash_difference": difference,
         "opening_from_previous": opening_from_previous,
+        "no_expenses": no_expenses,
         "reconciliation": reconciliation,
         "expenses": expenses,
         "categories": categories,
@@ -295,13 +308,53 @@ def add_expense(day: str, payload: dict) -> dict:
     if cat is None or cat.kind != kind:
         raise AdminDayError("Categoría inválida.")
 
+    if cat.name == NO_EXPENSES_CATEGORY and cat.kind == NO_EXPENSES_KIND:
+        raise AdminDayError("Usá la casilla 'Sin gastos'.")
+
     bday = _get_or_create(d)
+    # Un gasto real anula la marca de "sin gastos".
+    for e in list(bday.expenses):
+        if _is_marker(e):
+            db.session.delete(e)
     entry = ExpenseEntry(business_day_id=bday.id, kind=kind, category_id=cat.id,
                          amount=amount, note=note.strip()[:500])
     db.session.add(entry)
     db.session.flush()
     _refresh(bday)
     return {"day": d.isoformat(), "id": entry.id}
+
+
+def _is_marker(entry) -> bool:
+    cat = entry.category
+    return bool(cat and cat.kind == NO_EXPENSES_KIND and cat.name == NO_EXPENSES_CATEGORY
+                and not float(entry.amount or 0))
+
+
+def set_no_expenses(day: str, payload: dict) -> dict:
+    """Marca o desmarca "hoy no hubo gastos"."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("value"), bool):
+        raise AdminDayError("value debe ser true o false.")
+    d = parse_day(day)
+    bday = _get_or_create(d)
+    markers = [e for e in bday.expenses if _is_marker(e)]
+    real = [e for e in bday.expenses if not _is_marker(e)]
+    if payload["value"]:
+        if real:
+            raise AdminDayError("Este día ya tiene gastos cargados. Borralos antes de marcar 'Sin gastos'.")
+        if not markers:
+            cat = ExpenseCategory.query.filter_by(kind=NO_EXPENSES_KIND, name=NO_EXPENSES_CATEGORY).first()
+            if cat is None:
+                cat = ExpenseCategory(kind=NO_EXPENSES_KIND, name=NO_EXPENSES_CATEGORY)
+                db.session.add(cat)
+                db.session.flush()
+            db.session.add(ExpenseEntry(business_day_id=bday.id, kind=NO_EXPENSES_KIND,
+                                        category_id=cat.id, amount=0.0, note="Día sin gastos"))
+    else:
+        for e in markers:
+            db.session.delete(e)
+    db.session.flush()
+    _refresh(bday)
+    return {"day": d.isoformat(), "no_expenses": payload["value"]}
 
 
 def delete_expense(day: str, expense_id: int) -> dict:
