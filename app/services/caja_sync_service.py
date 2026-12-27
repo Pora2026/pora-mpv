@@ -97,11 +97,6 @@ def validate_day_snapshot(path_day: str, payload: dict, *, start_date="2026-08-1
         "operating_cash_balance": _number(
             payload.get("operating_cash_balance"), "operating_cash_balance"
         ),
-        # Opcional: saldo inicial de caja del turno mañana.
-        "cash_opening_balance": (
-            _number(payload["cash_opening_balance"], "cash_opening_balance")
-            if "cash_opening_balance" in payload else None
-        ),
     }
 
     if normalized["daily_bna"] is not None and normalized["daily_bna"] < 0:
@@ -118,7 +113,6 @@ def apply_day_snapshot(path_day: str, payload: dict, *, start_date="2026-08-13")
       - apps pendientes;
       - Mercado Pago diario;
       - ventas BNA (si CAJA informa daily_bna);
-      - saldo inicial de caja (si CAJA informa cash_opening_balance);
       - efectivo retirado;
       - caja operativa al cierre.
 
@@ -157,9 +151,8 @@ def apply_day_snapshot(path_day: str, payload: dict, *, start_date="2026-08-13")
         bday.daily_bna = data["daily_bna"]
     bday.daily_cash_withdrawn = data["daily_cash_withdrawn"]
     bday.operating_cash_balance = data["operating_cash_balance"]
-    # Igual que BNA: un emisor antiguo no lo manda y no se borra.
-    if data["cash_opening_balance"] is not None:
-        bday.opening_cash_balance = data["cash_opening_balance"]
+    # cash_opening_balance (caja inicial de CAJA) se ignora: es el fondo de
+    # cambio, no el saldo inicial de liquidez de PORÁ.
     bday.status = "complete"
 
     return {

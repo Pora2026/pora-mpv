@@ -3,7 +3,7 @@
 Hace lo mismo que la pantalla del día en la PC (``days.save_day`` y los
 gastos), pero recibe JSON. Los campos que manda CAJA por la API v1 no se
 tocan acá: ingresos de turnos, apps pendientes, Mercado Pago, ventas BNA,
-efectivo retirado, saldo inicial y caja operativa.
+efectivo retirado y caja operativa.
 """
 from __future__ import annotations
 
@@ -34,9 +34,11 @@ CAJA_FIELDS = {
     "daily_mercadopago": "daily_mercadopago",
     "daily_bna": "daily_bna",
     "daily_cash_withdrawn": "daily_cash_withdrawn",
-    "cash_opening_balance": "opening_cash_balance",
     "operating_cash_balance": "operating_cash_balance",
 }
+# El saldo inicial NO viene de CAJA: es la liquidez real contada al cierre
+# del día anterior (efectivo + MP + bancos), igual que en la pantalla de la PC.
+# La caja inicial de CAJA es el fondo de cambio y no sirve para esto.
 
 
 # "Día sin gastos": se guarda como un gasto de $0 en esta categoría. Así no
@@ -142,10 +144,10 @@ def day_view(day: str) -> dict:
 
     reconciliation = None
     opening_from_previous = False
+    opening = None
     if bday is not None:
         reconciliation, opening_from_previous = _reconciliation(bday)
-        if opening_from_previous:
-            caja["cash_opening_balance"] = _f(bday.opening_cash_balance)
+        opening = _f(bday.opening_cash_balance)
         expected = reconciliation["expected_cash"]
         difference = reconciliation["unexplained"]
 
@@ -167,12 +169,30 @@ def day_view(day: str) -> dict:
         "reserved_funds_previous": float(reserved_before(d)),
         "expected_cash_balance": expected,
         "cash_difference": difference,
+        "opening_balance": opening,
         "opening_from_previous": opening_from_previous,
         "no_expenses": no_expenses,
         "reconciliation": reconciliation,
         "expenses": expenses,
         "categories": categories,
     }
+
+
+def fill_opening_from_previous(bday: BusinessDay) -> bool:
+    """Si falta el saldo inicial, toma la plata contada del día anterior.
+
+    Es lo mismo que precarga la pantalla del día en la PC.
+    """
+    if bday.opening_cash_balance is not None:
+        return False
+    prev = (
+        BusinessDay.query.filter(BusinessDay.day < bday.day)
+        .order_by(BusinessDay.day.desc()).first()
+    )
+    if prev is None or prev.actual_cash_balance is None:
+        return False
+    bday.opening_cash_balance = float(prev.actual_cash_balance)
+    return True
 
 
 def _reconciliation(bday: BusinessDay):
@@ -184,15 +204,7 @@ def _reconciliation(bday: BusinessDay):
     ensure_shifts, recalc_day_status, day_totals = _owners()
     from app.routes.days import _day_reconciliation
 
-    opening_from_previous = False
-    if bday.opening_cash_balance is None:
-        prev = (
-            BusinessDay.query.filter(BusinessDay.day < bday.day)
-            .order_by(BusinessDay.day.desc()).first()
-        )
-        if prev is not None and prev.actual_cash_balance is not None:
-            bday.opening_cash_balance = float(prev.actual_cash_balance)
-            opening_from_previous = True
+    opening_from_previous = fill_opening_from_previous(bday)
 
     rc = _day_reconciliation(bday, day_totals, ensure_shifts, recalc_day_status)
     gap = rc["daily_reconciliation"]
@@ -227,6 +239,8 @@ def _reconciliation(bday: BusinessDay):
 def _refresh(bday: BusinessDay) -> None:
     _, recalc_day_status, day_totals = _owners()
     recalc_cash, _ = _days_helpers()
+    # Igual que al guardar en la PC: el saldo inicial queda fijado.
+    fill_opening_from_previous(bday)
     if (
         bday.real_cash_profit is not None
         or bday.real_digital_profit is not None

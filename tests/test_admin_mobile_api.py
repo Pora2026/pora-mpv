@@ -1,5 +1,6 @@
 """API v2: carga manual del día desde PORA Mobile."""
 import unittest
+from datetime import date
 from unittest import mock
 
 from flask import Flask
@@ -106,10 +107,13 @@ class AdminMobileApiTests(unittest.TestCase):
         rc = j["reconciliation"]
         self.assertEqual(rc["real_balance"], 145000)
         self.assertIsNotNone(rc["expected_cash"])
-        self.assertAlmostEqual(rc["unexplained"], 145000 - rc["expected_cash"])
-        self.assertIn(rc["unexplained_status"], ("Aceptable", "Atencion", "Critico", "Sin referencia"))
+        # Sin saldo inicial (no hay día anterior contado) no hay diferencia que medir.
+        self.assertIsNone(rc["unexplained"])
+        self.assertEqual(rc["unexplained_status"], "Sin referencia")
         self.assertIn("explained_gap", rc)
-        self.assertEqual(j["from_caja"]["cash_opening_balance"], 40208)
+        # CAJA mandó 40208 como caja inicial, pero PORÁ no lo toma.
+        self.assertNotIn("cash_opening_balance", j["from_caja"])
+        self.assertIsNone(j["opening_balance"])
         self.assertEqual(j["note"], "ok")
         with self.app.app_context():
             b = BusinessDay.query.one()
@@ -126,17 +130,54 @@ class AdminMobileApiTests(unittest.TestCase):
             self.assertIsNone(b.actual_cash_balance)
             self.assertEqual(b.real_cash_profit, 250000)
 
-    def test_v1_old_sender_keeps_opening_balance(self):
-        self._v1()
-        old = self.client.put("/api/v1/caja/days/2026-12-22", headers=self.h, json={
-            "contract_version": 1, "source": "caja", "day": "2026-12-22",
-            "shifts": {"MORNING": {"income": 1}, "AFTERNOON": {"income": 2}},
-            "real_apps_pending": 0, "daily_mercadopago": 0,
-            "daily_cash_withdrawn": 0, "operating_cash_balance": 0,
+    def _day(self, day, mp, ef):
+        return self.client.put(f"/api/v1/caja/days/{day}", headers=self.h, json={
+            "contract_version": 1, "source": "caja", "day": day,
+            "shifts": {"MORNING": {"income": 100000}, "AFTERNOON": {"income": 103790}},
+            "real_apps_pending": 0, "daily_mercadopago": mp, "daily_bna": 0,
+            "daily_cash_withdrawn": ef, "operating_cash_balance": 1000,
+            "cash_opening_balance": 1300,
         })
-        self.assertEqual(old.status_code, 200)
+
+    def test_opening_is_previous_day_counted_cash(self):
+        """Caso 08/12/2026: entra $189.277 y el día anterior cerró con $88.736 contados."""
+        self._day("2026-12-07", 413386, 58000)
+        self._day("2026-12-08", 135277, 54000)
+        self.client.put("/api/v2/admin/days/2026-12-07", headers=self.h, json={"cash_real_balance": 88736})
+        r = self.client.put("/api/v2/admin/days/2026-12-08", headers=self.h, json={"cash_real_balance": 278013})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        j = self.client.get("/api/v2/admin/days/2026-12-08", headers=self.h).get_json()
+        self.assertEqual(j["opening_balance"], 88736)
+        rc = j["reconciliation"]
+        self.assertEqual(rc["expected_cash"], 88736 + 189277)
+        self.assertEqual(rc["unexplained"], 0)
+        self.assertEqual(rc["unexplained_status"], "Aceptable")
         with self.app.app_context():
-            self.assertEqual(BusinessDay.query.one().opening_cash_balance, 40208)
+            b = BusinessDay.query.filter_by(day=date(2026, 12, 8)).one()
+            self.assertEqual(b.opening_cash_balance, 88736)  # queda fijado al guardar
+            self.assertEqual(b.cash_difference, 0)
+
+    def test_repair_fixes_opening_sent_by_caja(self):
+        from app.services import data_repairs
+
+        self._day("2026-12-07", 413386, 58000)
+        self._day("2026-12-08", 135277, 54000)
+        with self.app.app_context():
+            for d, op, real in ((date(2026, 12, 7), 1300, 88736), (date(2026, 12, 8), 1300, 278013)):
+                b = BusinessDay.query.filter_by(day=d).one()
+                b.opening_cash_balance, b.actual_cash_balance = op, real
+            db.session.commit()
+            self.assertEqual(data_repairs.fix_opening_balances(_totals), 2)
+            b7 = BusinessDay.query.filter_by(day=date(2026, 12, 7)).one()
+            b8 = BusinessDay.query.filter_by(day=date(2026, 12, 8)).one()
+            self.assertIsNone(b7.opening_cash_balance)  # no hay día anterior con plata contada
+            self.assertEqual(b8.opening_cash_balance, 88736)
+            self.assertEqual(b8.cash_difference, 0)
+            # Corre una sola vez.
+            b8.opening_cash_balance = 5
+            db.session.commit()
+            self.assertEqual(data_repairs.fix_opening_balances(_totals), 0)
+            self.assertEqual(BusinessDay.query.filter_by(day=date(2026, 12, 8)).one().opening_cash_balance, 5)
 
     def test_no_expenses_flag(self):
         self._v1()

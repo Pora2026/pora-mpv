@@ -798,6 +798,15 @@ with app.app_context():
     ensure_schema()
     ensure_admin()
     ensure_arandu_users()
+    try:
+        from app.services.data_repairs import fix_opening_balances
+
+        _fixed = fix_opening_balances(day_totals)
+        if _fixed:
+            app.logger.warning("Saldo inicial corregido en %s día(s) de diciembre 2026.", _fixed)
+    except Exception:  # noqa: BLE001 - una corrección no debe impedir que arranque
+        db.session.rollback()
+        app.logger.exception("No se pudo corregir el saldo inicial de diciembre 2026")
 
 
 if __name__ == "__main__":
