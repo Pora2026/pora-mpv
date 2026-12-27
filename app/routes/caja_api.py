@@ -78,3 +78,63 @@ def caja_api_upsert_day(day):
     action = "created" if result["created"] else "updated"
     status_code = 201 if result["created"] else 200
     return jsonify(ok=True, action=action, day=result["day"]), status_code
+
+
+# ------------------------------------------------------------------
+# API v2: carga manual del día desde PORA Mobile (sólo admins de CAJA).
+# Usa el mismo token que v1. CAJA controla quién es admin.
+# ------------------------------------------------------------------
+def _admin_call(fn, *args):
+    from app.services.admin_day_service import AdminDayError
+
+    if not _is_authorized():
+        return _auth_error()
+    try:
+        result = fn(*args)
+        db.session.commit()
+    except AdminDayError as exc:
+        db.session.rollback()
+        return jsonify(ok=False, error="invalid_payload", detail=str(exc)), 400
+    except LookupError as exc:
+        db.session.rollback()
+        return jsonify(ok=False, error="not_found", detail=str(exc)), 404
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception("Error en la carga manual desde PORA Mobile")
+        return jsonify(ok=False, error="internal_error"), 500
+    return jsonify(ok=True, **result), 200
+
+
+@caja_api_bp.get("/api/v2/admin/days/<day>")
+def admin_api_get_day(day):
+    from app.services.admin_day_service import day_view
+
+    if not _is_authorized():
+        return _auth_error()
+    from app.services.admin_day_service import AdminDayError
+
+    try:
+        return jsonify(day_view(day))
+    except AdminDayError as exc:
+        return jsonify(ok=False, error="invalid_payload", detail=str(exc)), 400
+
+
+@caja_api_bp.put("/api/v2/admin/days/<day>")
+def admin_api_save_day(day):
+    from app.services.admin_day_service import save_manual
+
+    return _admin_call(save_manual, day, request.get_json(silent=True))
+
+
+@caja_api_bp.post("/api/v2/admin/days/<day>/expenses")
+def admin_api_add_expense(day):
+    from app.services.admin_day_service import add_expense
+
+    return _admin_call(add_expense, day, request.get_json(silent=True))
+
+
+@caja_api_bp.delete("/api/v2/admin/days/<day>/expenses/<int:expense_id>")
+def admin_api_delete_expense(day, expense_id):
+    from app.services.admin_day_service import delete_expense
+
+    return _admin_call(delete_expense, day, expense_id)

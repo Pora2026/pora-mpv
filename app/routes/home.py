@@ -30,6 +30,12 @@ def home():
       </div>
 
       <div class="card">
+        <h3>Salud y KPIs</h3>
+        <p class="muted">Nota de salud, resultado, costos, deudas y rendimiento por mes.</p>
+        <a class="btn primary" href="/kpis">Entrar</a>
+      </div>
+
+      <div class="card">
         <h3>Gestión Ingresos y Gastos</h3>
         <p class="muted">Promedios, comparativas, ranking de categorías, trazabilidad.</p>
         <a class="btn primary" href="/io">Entrar</a>

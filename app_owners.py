@@ -715,6 +715,7 @@ BASE_HTML = """
   <div class="nav">
     <a href="{{ url_for('home_bp.home') }}">Inicio</a>
     <a href="{{ url_for('dashboard_bp.dashboard_finanzas') }}">Panel Central</a>
+    <a href="{{ url_for('kpis_bp.kpis_home') }}">Salud y KPIs</a>
     <a href="{{ url_for('io_bp.io_dashboard') }}">Gestión Ingresos y Gastos</a>
     <a href="{{ url_for('days_bp.list_days') }}">Días</a>
     <a href="{{ url_for('import_export_bp.import_balance_get') }}">Importar Balance</a>
@@ -776,6 +777,7 @@ from app.routes.backup import backup_bp
 from app.routes.caja_api import caja_api_bp
 from app.routes.reports import reports_bp
 from app.routes.arandu import arandu_bp
+from app.routes.kpis import kpis_bp
 
 app.register_blueprint(auth_bp)
 app.register_blueprint(home_bp)
@@ -787,6 +789,7 @@ app.register_blueprint(backup_bp)
 app.register_blueprint(caja_api_bp)
 app.register_blueprint(reports_bp)
 app.register_blueprint(arandu_bp)
+app.register_blueprint(kpis_bp)
 
 with app.app_context():
     db.create_all()
