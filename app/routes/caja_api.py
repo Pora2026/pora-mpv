@@ -117,6 +117,9 @@ def admin_api_get_day(day):
         return jsonify(day_view(day))
     except AdminDayError as exc:
         return jsonify(ok=False, error="invalid_payload", detail=str(exc)), 400
+    finally:
+        # La vista sólo lee: descartar el saldo inicial prestado y los recálculos.
+        db.session.rollback()
 
 
 @caja_api_bp.put("/api/v2/admin/days/<day>")

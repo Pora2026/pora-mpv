@@ -103,6 +103,12 @@ class AdminMobileApiTests(unittest.TestCase):
         self.assertEqual(j["manual"]["real_cash_profit"], 250000)
         # El saldo inicial lo manda CAJA: el celular no lo pisa.
         self.assertNotIn("cash_opening_balance", j["manual"])
+        rc = j["reconciliation"]
+        self.assertEqual(rc["real_balance"], 145000)
+        self.assertIsNotNone(rc["expected_cash"])
+        self.assertAlmostEqual(rc["unexplained"], 145000 - rc["expected_cash"])
+        self.assertIn(rc["unexplained_status"], ("Aceptable", "Atencion", "Critico", "Sin referencia"))
+        self.assertIn("explained_gap", rc)
         self.assertEqual(j["from_caja"]["cash_opening_balance"], 40208)
         self.assertEqual(j["note"], "ok")
         with self.app.app_context():

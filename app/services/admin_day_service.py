@@ -130,6 +130,15 @@ def day_view(day: str) -> dict:
                 "note": e.note or "",
             })
 
+    reconciliation = None
+    opening_from_previous = False
+    if bday is not None:
+        reconciliation, opening_from_previous = _reconciliation(bday)
+        if opening_from_previous:
+            caja["cash_opening_balance"] = _f(bday.opening_cash_balance)
+        expected = reconciliation["expected_cash"]
+        difference = reconciliation["unexplained"]
+
     categories = {"variable": [], "fixed": []}
     for c in ExpenseCategory.query.order_by(ExpenseCategory.name.asc()).all():
         if c.kind in categories:
@@ -146,9 +155,60 @@ def day_view(day: str) -> dict:
         "reserved_funds_previous": float(reserved_before(d)),
         "expected_cash_balance": expected,
         "cash_difference": difference,
+        "opening_from_previous": opening_from_previous,
+        "reconciliation": reconciliation,
         "expenses": expenses,
         "categories": categories,
     }
+
+
+def _reconciliation(bday: BusinessDay):
+    """Mismos números que la pantalla del día en la PC (sólo lectura).
+
+    Igual que la PC: si falta el saldo inicial, usa la plata contada del día
+    anterior. No se guarda: el GET hace rollback.
+    """
+    ensure_shifts, recalc_day_status, day_totals = _owners()
+    from app.routes.days import _day_reconciliation
+
+    opening_from_previous = False
+    if bday.opening_cash_balance is None:
+        prev = (
+            BusinessDay.query.filter(BusinessDay.day < bday.day)
+            .order_by(BusinessDay.day.desc()).first()
+        )
+        if prev is not None and prev.actual_cash_balance is not None:
+            bday.opening_cash_balance = float(prev.actual_cash_balance)
+            opening_from_previous = True
+
+    rc = _day_reconciliation(bday, day_totals, ensure_shifts, recalc_day_status)
+    gap = rc["daily_reconciliation"]
+    expected = rc["expected_cash"]
+    unexplained = rc["unexplained_cash_difference"]
+    pct = (
+        abs(unexplained) / expected * 100.0
+        if unexplained is not None and expected and expected > 0 else None
+    )
+    if pct is None:
+        status = "Sin referencia"
+    elif pct <= 1.0:
+        status = "Aceptable"
+    elif pct <= 5.0:
+        status = "Atencion"
+    else:
+        status = "Critico"
+    return {
+        "explained_gap": _f(gap.get("explained_gap")),
+        "apps_effect": _f(gap.get("apps_effect")),
+        "operating_cash_change": _f(gap.get("operating_cash_change")),
+        "reserve_change": _f(gap.get("reserve_change")),
+        "bna_effect": _f(gap.get("bna_effect")),
+        "expected_cash": _f(expected),
+        "real_balance": _f(bday.actual_cash_balance),
+        "unexplained": _f(unexplained),
+        "unexplained_pct": pct,
+        "unexplained_status": status,
+    }, opening_from_previous
 
 
 def _refresh(bday: BusinessDay) -> None:

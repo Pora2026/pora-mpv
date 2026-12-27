@@ -197,91 +197,13 @@ def list_days():
     return render_page(body, show_nav=True)
 
 
-@days_bp.get("/days/<day>")
-@login_required
-def edit_day(day):
-    render_page, ensure_shifts, recalc_day_status, day_totals, _ = _owners()
+def _day_reconciliation(bday, day_totals, ensure_shifts, recalc_day_status):
+    """Liquidez, saldo esperado, brecha explicada y diferencia sin explicar.
 
-    try:
-        d = parse_ymd(day)
-    except ValueError:
-        flash("Fecha inválida.", "error")
-        return redirect(url_for("days_bp.list_days"))
-
-    if is_sunday(d):
-        flash("Domingo: no se trabaja. No se crea día.", "error")
-        return redirect(url_for("dashboard_bp.dashboard_finanzas"))
-
-    bday = BusinessDay.query.filter_by(day=d).first()
-    if not bday:
-        bday = BusinessDay(day=d, note="", status="draft")
-        db.session.add(bday)
-        db.session.flush()
-        ensure_shifts(bday)
-        db.session.commit()
-
-    ensure_shifts(bday)
-    recalc_day_status(bday)
-    db.session.commit()
-    
-    if bday.opening_cash_balance is None:
-        prev_day = (
-            BusinessDay.query
-            .filter(BusinessDay.day < bday.day)
-            .order_by(BusinessDay.day.desc())
-            .first()
-        )
-
-        if prev_day and prev_day.actual_cash_balance is not None:
-            bday.opening_cash_balance = float(prev_day.actual_cash_balance)
-
-    var_cats = ExpenseCategory.query.filter_by(kind="variable").order_by(ExpenseCategory.name.asc()).all()
-    fix_cats = ExpenseCategory.query.filter_by(kind="fixed").order_by(ExpenseCategory.name.asc()).all()
-
-    var_options = "".join(f"<option value='{c.id}'>{c.name}</option>" for c in var_cats) or "<option value='' disabled selected>Sin categorías</option>"
-    fix_options = "".join(f"<option value='{c.id}'>{c.name}</option>" for c in fix_cats) or "<option value='' disabled selected>Sin categorías</option>"
-
-    var_rows = ""
-    fix_rows = ""
-    for e in sorted(bday.expenses, key=lambda x: x.created_at, reverse=True):
-        row = (
-            "<tr>"
-            f"<td>{e.category.name}</td>"
-            f"<td class='num'>{ars(e.amount)}</td>"
-            f"<td>{(e.note or '')}</td>"
-            f"<td class='num'><form method='post' action='/days/{bday.day}/expense/{e.id}/delete' style='margin:0;'><button class='btn' type='submit'>Borrar</button></form></td>"
-            "</tr>"
-        )
-        if e.kind == "variable":
-            var_rows += row
-        else:
-            fix_rows += row
-
-    if not var_rows:
-        var_rows = "<tr><td colspan='4' class='muted'>Todavía no cargaste gastos variables.</td></tr>"
-    if not fix_rows:
-        fix_rows = "<tr><td colspan='4' class='muted'>Todavía no cargaste gastos fijos.</td></tr>"
-
-    shifts = {s.shift: s for s in bday.shifts}
+    Lo usan la pantalla del día (PC) y la API v2 del celular, para que
+    los dos muestren exactamente los mismos números.
+    """
     totals = day_totals(bday)
-
-    def v(sh, field):
-        s = shifts.get(sh)
-        return str(getattr(s, field) or 0) if s else "0"
-
-    def n(sh):
-        s = shifts.get(sh)
-        return (s.note or "") if s else ""
-
-    real_cash = getattr(bday, "real_cash_profit", None)
-    real_digital = getattr(bday, "real_digital_profit", None)
-    real_apps = getattr(bday, "real_apps_pending", None)
-
-    if real_cash is None and getattr(bday, "real_profit", None) is not None:
-        real_cash = float(bday.real_profit)
-    if real_digital is None:
-        real_digital = 0.0 if getattr(bday, "real_profit", None) is not None else None
-
     daily_liquidity = _daily_liquidity(bday)
 
     previous_reserved_funds, fondos_reservados_disponibles, reserve_change = (
@@ -516,6 +438,120 @@ def edit_day(day):
         f"{unexplained_status} · {unexplained_pct:.2f}% del saldo esperado"
         if unexplained_pct is not None else unexplained_status
     )
+    return {
+        "daily_liquidity": daily_liquidity,
+        "daily_reconciliation": daily_reconciliation,
+        "expected_cash": expected_cash,
+        "fondos_reservados_disponibles": fondos_reservados_disponibles,
+        "ganancia_calculada_acumulada": ganancia_calculada_acumulada,
+        "ganancia_liquida_acumulada": ganancia_liquida_acumulada,
+        "has_independent_balance": has_independent_balance,
+        "net_daily_liquidity": net_daily_liquidity,
+        "previous_reserved_funds": previous_reserved_funds,
+        "unexplained_card_style": unexplained_card_style,
+        "unexplained_cash_difference": unexplained_cash_difference,
+        "unexplained_status_text": unexplained_status_text,
+    }
+
+
+@days_bp.get("/days/<day>")
+@login_required
+def edit_day(day):
+    render_page, ensure_shifts, recalc_day_status, day_totals, _ = _owners()
+
+    try:
+        d = parse_ymd(day)
+    except ValueError:
+        flash("Fecha inválida.", "error")
+        return redirect(url_for("days_bp.list_days"))
+
+    if is_sunday(d):
+        flash("Domingo: no se trabaja. No se crea día.", "error")
+        return redirect(url_for("dashboard_bp.dashboard_finanzas"))
+
+    bday = BusinessDay.query.filter_by(day=d).first()
+    if not bday:
+        bday = BusinessDay(day=d, note="", status="draft")
+        db.session.add(bday)
+        db.session.flush()
+        ensure_shifts(bday)
+        db.session.commit()
+
+    ensure_shifts(bday)
+    recalc_day_status(bday)
+    db.session.commit()
+    
+    if bday.opening_cash_balance is None:
+        prev_day = (
+            BusinessDay.query
+            .filter(BusinessDay.day < bday.day)
+            .order_by(BusinessDay.day.desc())
+            .first()
+        )
+
+        if prev_day and prev_day.actual_cash_balance is not None:
+            bday.opening_cash_balance = float(prev_day.actual_cash_balance)
+
+    var_cats = ExpenseCategory.query.filter_by(kind="variable").order_by(ExpenseCategory.name.asc()).all()
+    fix_cats = ExpenseCategory.query.filter_by(kind="fixed").order_by(ExpenseCategory.name.asc()).all()
+
+    var_options = "".join(f"<option value='{c.id}'>{c.name}</option>" for c in var_cats) or "<option value='' disabled selected>Sin categorías</option>"
+    fix_options = "".join(f"<option value='{c.id}'>{c.name}</option>" for c in fix_cats) or "<option value='' disabled selected>Sin categorías</option>"
+
+    var_rows = ""
+    fix_rows = ""
+    for e in sorted(bday.expenses, key=lambda x: x.created_at, reverse=True):
+        row = (
+            "<tr>"
+            f"<td>{e.category.name}</td>"
+            f"<td class='num'>{ars(e.amount)}</td>"
+            f"<td>{(e.note or '')}</td>"
+            f"<td class='num'><form method='post' action='/days/{bday.day}/expense/{e.id}/delete' style='margin:0;'><button class='btn' type='submit'>Borrar</button></form></td>"
+            "</tr>"
+        )
+        if e.kind == "variable":
+            var_rows += row
+        else:
+            fix_rows += row
+
+    if not var_rows:
+        var_rows = "<tr><td colspan='4' class='muted'>Todavía no cargaste gastos variables.</td></tr>"
+    if not fix_rows:
+        fix_rows = "<tr><td colspan='4' class='muted'>Todavía no cargaste gastos fijos.</td></tr>"
+
+    shifts = {s.shift: s for s in bday.shifts}
+    totals = day_totals(bday)
+
+    def v(sh, field):
+        s = shifts.get(sh)
+        return str(getattr(s, field) or 0) if s else "0"
+
+    def n(sh):
+        s = shifts.get(sh)
+        return (s.note or "") if s else ""
+
+    real_cash = getattr(bday, "real_cash_profit", None)
+    real_digital = getattr(bday, "real_digital_profit", None)
+    real_apps = getattr(bday, "real_apps_pending", None)
+
+    if real_cash is None and getattr(bday, "real_profit", None) is not None:
+        real_cash = float(bday.real_profit)
+    if real_digital is None:
+        real_digital = 0.0 if getattr(bday, "real_profit", None) is not None else None
+
+    _rc = _day_reconciliation(bday, day_totals, ensure_shifts, recalc_day_status)
+    daily_liquidity = _rc["daily_liquidity"]
+    daily_reconciliation = _rc["daily_reconciliation"]
+    expected_cash = _rc["expected_cash"]
+    fondos_reservados_disponibles = _rc["fondos_reservados_disponibles"]
+    ganancia_calculada_acumulada = _rc["ganancia_calculada_acumulada"]
+    ganancia_liquida_acumulada = _rc["ganancia_liquida_acumulada"]
+    has_independent_balance = _rc["has_independent_balance"]
+    net_daily_liquidity = _rc["net_daily_liquidity"]
+    previous_reserved_funds = _rc["previous_reserved_funds"]
+    unexplained_card_style = _rc["unexplained_card_style"]
+    unexplained_cash_difference = _rc["unexplained_cash_difference"]
+    unexplained_status_text = _rc["unexplained_status_text"]
 
     # La curva verde acumulada representa directamente la liquidez real
     # disponible contada al cierre del día.
